@@ -1,0 +1,41 @@
+@import "./sidebar.css";
+@import "./navbar.css";
+@import "./dashboard.css";
+
+:root{
+  --primary:#B7FF1A;
+  --secondary:#E8FF26;
+  --light:#EFFEE5;
+  --dark:#062619;
+}
+
+*{
+  margin:0;
+  padding:0;
+  box-sizing:border-box;
+}
+
+body{
+  font-family:Segoe UI,sans-serif;
+  background:#f5f7f8;
+}
+
+.app{
+  display:flex;
+}
+
+.main-content{
+  flex:1;
+  min-height:100vh;
+}
+
+.page{
+  padding:30px;
+}
+
+.card{
+  background:white;
+  border-radius:20px;
+  padding:20px;
+  box-shadow:0 4px 15px rgba(0,0,0,.08);
+}
