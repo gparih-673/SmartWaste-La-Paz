@@ -22,4 +22,19 @@ export const obtenerEstadisticas = () => {
 export const obtenerReportesQR = () => {
   return api.get("/reportes-qr/");
 };
+
+export const obtenerRutasDashboard = () => {
+  return api.get("/dashboard/rutas/");
+};
+
+export const obtenerCamionesDisponibles = () => {
+  return api.get("/camiones/disponibles/");
+};
+
+export const generarRutaOptima = (camion_id) => {
+  return api.post(
+    `/rutas/generar-hoja-ruta/?camion_id=${camion_id}`
+  );
+};
+
 export default api;

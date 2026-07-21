@@ -80,17 +80,64 @@ def crear_zona(zona: schemas.ZonaCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(nueva_zona)
     return nueva_zona
+# ============================================================
+# CAMIONES DISPONIBLES
+# ============================================================
 
+@app.get(
+    "/camiones/disponibles/",
+    response_model=list[schemas.CamionResponse],
+    tags=["Gestión de Flota"]
+)
+def listar_camiones_disponibles(
+    db: Session = Depends(get_db)
+):
+
+    camiones = db.query(
+        models.Camion
+    ).filter(
+        models.Camion.estado == "disponible"
+    ).all()
+
+
+    return camiones
+# ============================================================
+# LISTAR CAMIONES
+# ============================================================
+@app.get(
+    "/camiones/",
+    response_model=list[schemas.CamionResponse],
+    tags=["Gestión de Flota"]
+)
+def listar_camiones(
+    db: Session = Depends(get_db)
+):
+    camiones = db.query(
+        models.Camion
+    ).all()
+    return camiones
 # ============================================================
 # ENDPOINTS PARA CAMIONES
 # ============================================================
-
-@app.post("/camiones/", response_model=schemas.CamionResponse, tags=["Gestión de Flota"])
-def registrar_camion(camion: schemas.CamionCreate, db: Session = Depends(get_db)):
-    db_camion = db.query(models.Camion).filter(models.Camion.placa == camion.placa).first()
+@app.post(
+    "/camiones/",
+    response_model=schemas.CamionResponse,
+    tags=["Gestión de Flota"]
+)
+def registrar_camion(
+    camion: schemas.CamionCreate,
+    db: Session = Depends(get_db)
+):
+    db_camion = db.query(
+        models.Camion
+    ).filter(
+        models.Camion.placa == camion.placa
+    ).first()
     if db_camion:
-        raise HTTPException(status_code=400, detail="Esta placa ya está registrada en el sistema.")
-        
+        raise HTTPException(
+            status_code=400,
+            detail="Esta placa ya está registrada en el sistema."
+        )
     nuevo_camion = models.Camion(
         placa=camion.placa,
         modelo=camion.modelo,
@@ -100,6 +147,19 @@ def registrar_camion(camion: schemas.CamionCreate, db: Session = Depends(get_db)
     db.commit()
     db.refresh(nuevo_camion)
     return nuevo_camion
+
+@app.get(
+    "/camiones/",
+    response_model=list[schemas.CamionResponse],
+    tags=["Gestión de Flota"]
+)
+def listar_camiones(
+    db: Session = Depends(get_db)
+):
+    camiones = db.query(
+        models.Camion
+    ).all()
+    return camiones
 
 # ============================================================
 # ENDPOINTS PARA CONTENEDORES
@@ -222,7 +282,87 @@ def actualizar_estado_contenedor(
         lon=0,
         ultima_actualizacion=contenedor.ultima_actualizacion
     )
+# ============================================================
+# SENSOR IOT - ACTUALIZACION AUTOMATICA DE LLENADO
+# ============================================================
 
+from pydantic import BaseModel
+
+
+class SensorIoTUpdate(BaseModel):
+    contenedor_id: int
+    porcentaje: int
+
+
+@app.post(
+    "/iot/update/",
+    tags=["IoT Sensores"]
+)
+def actualizar_sensor_iot(
+    sensor: SensorIoTUpdate,
+    db: Session = Depends(get_db)
+):
+
+    contenedor = db.query(
+        models.Contenedor
+    ).filter(
+        models.Contenedor.id == sensor.contenedor_id
+    ).first()
+
+
+    if not contenedor:
+        raise HTTPException(
+            status_code=404,
+            detail="Contenedor no encontrado"
+        )
+
+
+    if sensor.porcentaje < 0 or sensor.porcentaje > 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Porcentaje inválido"
+        )
+
+
+    contenedor.porcentaje_llenado_actual = sensor.porcentaje
+
+
+    if sensor.porcentaje < 30:
+        contenedor.estado_actual = "vacio"
+
+    elif sensor.porcentaje < 60:
+        contenedor.estado_actual = "medio"
+
+    elif sensor.porcentaje < 85:
+        contenedor.estado_actual = "casi_lleno"
+
+    elif sensor.porcentaje < 100:
+        contenedor.estado_actual = "lleno"
+
+    else:
+        contenedor.estado_actual = "desbordado"
+
+
+    contenedor.ultima_actualizacion = datetime.utcnow()
+
+
+    db.commit()
+    db.refresh(contenedor)
+
+
+    return {
+
+        "mensaje": "Sensor IoT actualizado correctamente",
+
+        "contenedor_id": contenedor.id,
+
+        "nuevo_estado":
+            contenedor.estado_actual,
+
+        "porcentaje":
+            contenedor.porcentaje_llenado_actual
+
+    }
 # ============================================================
 # ENDPOINTS PARA RUTAS
 # ============================================================
@@ -346,15 +486,23 @@ ia_servicio = PredictionService()
 @app.post("/rutas/generar-hoja-ruta/", response_model=schemas.RutaResponse, tags=["Rutas de Recolección"])
 def generar_ruta_del_dia(camion_id: int, db: Session = Depends(get_db)):
     """
-    Verifica que el camión exista en la BD, evalúa los contenedores usando 
+    Verifica que el camión exista en la BD, evalúa los contenedores usando
     TensorFlow, YOLO o QR, calcula la ruta vial y la guarda en la tabla 'rutas'.
     """
 
     camion = db.query(models.Camion).filter(models.Camion.id == camion_id).first()
+
     if not camion:
-        raise HTTPException(status_code=404, detail="El camión asignado no existe en la flota de la BD.")
+        raise HTTPException(
+            status_code=404,
+            detail="El camión asignado no existe en la flota de la BD."
+        )
+
     if camion.estado == "mantenimiento":
-        raise HTTPException(status_code=400, detail="Este camión está en el taller mecánico, elige otro.")
+        raise HTTPException(
+            status_code=400,
+            detail="Este camión está en mantenimiento."
+        )
 
     contenedores = db.query(
         models.Contenedor.id,
@@ -364,51 +512,96 @@ def generar_ruta_del_dia(camion_id: int, db: Session = Depends(get_db)):
         ST_X(models.Contenedor.ubicacion).label("lon"),
         ST_Y(models.Contenedor.ubicacion).label("lat")
     ).all()
-    
+
     puntos_a_recolectar = [GARAJE_ACHUMANI]
-    ids_contenedores_orden_original = []
-    
+    ids_contenedores = []
+
     for c in contenedores:
-        es_critico = (c.estado_actual in ['lleno', 'desbordado', 'roto'] or c.porcentaje_llenado_actual >= 70)
-        
+
+        es_critico = (
+            c.estado_actual in [
+                "lleno",
+                "desbordado",
+                "roto"
+            ]
+            or c.porcentaje_llenado_actual >= 70
+        )
+
         if not es_critico:
-            datos_ia = {"zona": 1, "llenado_ayer": c.porcentaje_llenado_actual, "dia_semana_mañana": 2, "feria_ayer": 0, "num_contenedores": 10, "topografia": 1, "clima_mañana": 0, "bloqueo_ayer": 0}
-            if ia_servicio.predecir_llenado(datos_ia) >= 70.0:
+
+            datos_ia = {
+                "zona": 1,
+                "llenado_ayer": c.porcentaje_llenado_actual,
+                "dia_semana_mañana": 2,
+                "feria_ayer": 0,
+                "num_contenedores": 10,
+                "topografia": 1,
+                "clima_mañana": 0,
+                "bloqueo_ayer": 0
+            }
+
+            if ia_servicio.predecir_llenado(datos_ia) >= 70:
                 es_critico = True
-        
+
         if es_critico:
             puntos_a_recolectar.append((c.lat, c.lon))
-            ids_contenedores_orden_original.append(c.id)
+            ids_contenedores.append(c.id)
 
-    if len(puntos_a_recolectar) == 1: 
-        raise HTTPException(status_code=400, detail="No hay contenedores críticos hoy. Flota en espera.")
+    if len(puntos_a_recolectar) == 1:
+        raise HTTPException(
+            status_code=400,
+            detail="No existen contenedores críticos."
+        )
 
     puntos_a_recolectar.append(RELLENO_SAKA_CHURU)
 
-    resultado_osrm = osrm_servicio.optimizar_viaje_multiples_puntos(puntos_a_recolectar)
-    if not resultado_osrm["exito"]:
-        raise HTTPException(status_code=500, detail=resultado_osrm["error"])
+    resultado_osrm = osrm_servicio.optimizar_viaje_multiples_puntos(
+        puntos_a_recolectar
+    )
 
-    orden_indices = resultado_osrm["orden_visita_optimo"]
-    orden_visita_final_ids = []
-    for idx in orden_indices:
-        if idx != 0 and idx != (len(puntos_a_recolectar) - 1):
-            orden_visita_final_ids.append(ids_contenedores_orden_original[idx - 1])
+    if not resultado_osrm["exito"]:
+        raise HTTPException(
+            status_code=500,
+            detail=resultado_osrm["error"]
+        )
+
+    orden_visita = []
+
+    for idx in resultado_osrm["orden_visita_optimo"]:
+
+        if idx != 0 and idx != len(puntos_a_recolectar) - 1:
+            orden_visita.append(
+                ids_contenedores[idx - 1]
+            )
 
     nueva_ruta = models.Ruta(
-        camion_id=camion.id, 
-        orden_visita=orden_visita_final_ids,
+        camion_id=camion.id,
+        orden_visita=orden_visita,
         distancia_total_metros=resultado_osrm["distancia_total_km"] * 1000,
-        tiempo_estimado_segundos=int(resultado_osrm["tiempo_total_minutos"] * 60),
+        tiempo_estimado_segundos=int(
+            resultado_osrm["tiempo_total_minutos"] * 60
+        ),
         estado_ruta="pendiente"
     )
+
     camion.estado = "en_ruta"
-    
+
     db.add(nueva_ruta)
+
     db.commit()
+
     db.refresh(nueva_ruta)
 
-    return nueva_ruta
+    return {
+    "id": nueva_ruta.id,
+    "camion_id": nueva_ruta.camion_id,
+    "orden_visita": nueva_ruta.orden_visita,
+    "distancia_total_metros": nueva_ruta.distancia_total_metros,
+    "tiempo_estimado_segundos": nueva_ruta.tiempo_estimado_segundos,
+    "estado_ruta": nueva_ruta.estado_ruta,
+    "fecha_creacion": nueva_ruta.fecha_creacion,
+    "geometria": resultado_osrm["geometria"]
+}
 
 # ============================================================
 # DASHBOARD ESTADÍSTICAS
@@ -453,4 +646,94 @@ def obtener_estadisticas_dashboard(db: Session = Depends(get_db)):
         "contenedores_vacios": contenedores_vacios,
         "contenedores_criticos": contenedores_criticos,
         "contenedores_llenos": contenedores_llenos
+    }
+
+    # ============================================================
+# ENDPOINTS PARA DASHBOARD
+# ============================================================
+
+
+@app.get(
+    "/dashboard/stats/",
+    tags=["Dashboard"]
+)
+def obtener_estadisticas_dashboard(
+    db: Session = Depends(get_db)
+):
+
+    total_contenedores = db.query(
+        models.Contenedor
+    ).count()
+
+
+    contenedores_criticos = db.query(
+        models.Contenedor
+    ).filter(
+        models.Contenedor.porcentaje_llenado_actual >= 75
+    ).count()
+
+
+    contenedores_vacios = db.query(
+        models.Contenedor
+    ).filter(
+        models.Contenedor.estado_actual == "vacio"
+    ).count()
+
+
+    contenedores_llenos = db.query(
+        models.Contenedor
+    ).filter(
+        models.Contenedor.estado_actual.in_(
+            [
+                "lleno",
+                "desbordado"
+            ]
+        )
+    ).count()
+
+
+    return {
+
+        "total_contenedores": total_contenedores,
+
+        "contenedores_vacios": contenedores_vacios,
+
+        "contenedores_criticos": contenedores_criticos,
+
+        "contenedores_llenos": contenedores_llenos
+
+    }
+
+
+
+
+
+# ============================================================
+# RESUMEN DE RUTAS PARA DASHBOARD
+# ============================================================
+
+
+@app.get(
+    "/dashboard/rutas/",
+    tags=["Dashboard"]
+)
+def resumen_rutas(
+    db: Session = Depends(get_db)
+):
+
+    rutas_activas = db.query(
+        models.Ruta
+    ).filter(
+        models.Ruta.estado_ruta == "pendiente"
+    ).count()
+
+
+
+    return {
+
+        "rutas_activas": rutas_activas,
+
+        "mensaje":
+        "Sistema listo para optimizar rutas"
+
     }

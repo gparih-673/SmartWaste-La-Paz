@@ -1,63 +1,155 @@
-
 import requests
 from typing import Dict, List, Tuple
 
+
 class OSRMService:
     def __init__(self):
-        self.base_url = "http://router.project-osrm.org/route/v1/driving"
+        self.base_url = "http://router.project-osrm.org"
 
-    def calcular_ruta_real(self, puntos: List[Tuple[float, float]]) -> Dict:
+    def calcular_ruta_real(
+        self,
+        puntos: List[Tuple[float, float]]
+    ) -> Dict:
         """
-        Recibe una lista de tuplas (lat, lon) y calcula la ruta real por calles.
-        Ejemplo de entrada: [(-16.5353, -68.0743), (-16.5553, -68.1316)]
+        Calcula una ruta entre dos o más puntos utilizando OSRM.
+
+        Parámetro:
+            puntos = [(lat, lon), (lat, lon), ...]
+
+        Retorna:
+            {
+                exito,
+                distancia_metros,
+                tiempo_segundos,
+                geometria
+            }
         """
-        coordenadas_formateadas = ";".join([f"{lon},{lat}" for lat, lon in puntos])
-        
-        url = f"{self.base_url}/{coordenadas_formateadas}?overview=false&steps=false"
-        
-        try:
-            respuesta = requests.get(url, timeout=5)
-            datos = respuesta.json()
-            
-            if datos.get("code") == "Ok":
-                ruta_optima = datos["routes"][0]
-                
-                return {
-                    "exito": True,
-                    "distancia_metros": ruta_optima["distance"],
-                    "tiempo_segundos": ruta_optima["duration"]
-                }
-            return {"exito": False, "error": f"OSRM Error: {datos.get('code')}"}
-            
-        except requests.exceptions.RequestException as e:
-            return {"exito": False, "error": f"Fallo de conexión con OSRM: {str(e)}"}
-        
-    def optimizar_viaje_multiples_puntos(self, puntos: list[tuple[float, float]]) -> dict:
-        """
-        Recibe una lista de tuplas (lat, lon). El primer punto DEBE ser el Garaje.
-        OSRM calculará el orden óptimo de visita calle por calle.
-        """
+
         if len(puntos) < 2:
-            return {"exito": False, "error": "Necesitas al menos 2 puntos para generar una ruta."}
+            return {
+                "exito": False,
+                "error": "Se necesitan al menos dos puntos."
+            }
 
-        coordenadas_formateadas = ";".join([f"{lon},{lat}" for lat, lon in puntos])
+        coordenadas = ";".join(
+            f"{lon},{lat}" for lat, lon in puntos
+        )
 
-        url = f"http://router.project-osrm.org/trip/v1/driving/{coordenadas_formateadas}?source=first&overview=false"
-        
+        url = (
+            f"{self.base_url}/route/v1/driving/"
+            f"{coordenadas}"
+            "?overview=full"
+            "&geometries=geojson"
+            "&steps=false"
+        )
+
         try:
             respuesta = requests.get(url, timeout=10)
+            respuesta.raise_for_status()
+
             datos = respuesta.json()
-            
-            if datos.get("code") == "Ok":
-                viaje_optimizado = datos["trips"][0]
-                orden_sugerido = [wp["waypoint_index"] for wp in datos["waypoints"]]
-                
+
+            if datos.get("code") != "Ok":
                 return {
-                    "exito": True,
-                    "distancia_total_km": viaje_optimizado["distance"] / 1000,
-                    "tiempo_total_minutos": viaje_optimizado["duration"] / 60,
-                    "orden_visita_optimo": orden_sugerido # Ejemplo: [0, 3, 1, 2]
+                    "exito": False,
+                    "error": f"OSRM Error: {datos.get('code')}"
                 }
-            return {"exito": False, "error": f"OSRM Trip Error: {datos.get('code')}"}
+
+            ruta = datos["routes"][0]
+
+            geometria = [
+                [lat, lon]
+                for lon, lat in ruta["geometry"]["coordinates"]
+            ]
+
+            return {
+                "exito": True,
+                "distancia_metros": ruta["distance"],
+                "tiempo_segundos": ruta["duration"],
+                "geometria": geometria
+            }
+
+        except requests.exceptions.RequestException as e:
+            return {
+                "exito": False,
+                "error": str(e)
+            }
+
+    def optimizar_viaje_multiples_puntos(
+        self,
+        puntos: List[Tuple[float, float]]
+    ) -> Dict:
+        """
+        Optimiza una ruta pasando por múltiples puntos.
+
+        El primer punto debe ser el garaje.
+        El último punto normalmente es el relleno sanitario.
+
+        Devuelve:
+            - orden óptimo de visita
+            - distancia total
+            - tiempo total
+            - geometría completa para Leaflet
+        """
+
+        if len(puntos) < 2:
+            return {
+                "exito": False,
+                "error": "Se necesitan al menos dos puntos."
+            }
+
+        coordenadas = ";".join(
+            f"{lon},{lat}" for lat, lon in puntos
+        )
+
+        url = (
+            f"{self.base_url}/trip/v1/driving/"
+            f"{coordenadas}"
+            "?source=first"
+            "&overview=full"
+            "&geometries=geojson"
+        )
+
+        try:
+            respuesta = requests.get(url, timeout=15)
+            respuesta.raise_for_status()
+
+            datos = respuesta.json()
+
+            if datos.get("code") != "Ok":
+                return {
+                    "exito": False,
+                    "error": f"OSRM Trip Error: {datos.get('code')}"
+                }
+
+            viaje = datos["trips"][0]
+
+            orden_visita = [
+                waypoint["waypoint_index"]
+                for waypoint in datos["waypoints"]
+            ]
+
+            geometria = [
+                [lat, lon]
+                for lon, lat in viaje["geometry"]["coordinates"]
+            ]
+
+            return {
+                "exito": True,
+                "distancia_total_km": viaje["distance"] / 1000,
+                "tiempo_total_minutos": viaje["duration"] / 60,
+                "orden_visita_optimo": orden_visita,
+                "geometria": geometria
+            }
+
+        except requests.exceptions.RequestException as e:
+            return {
+                "exito": False,
+                "error": f"Error de conexión con OSRM: {str(e)}"
+            }
+
         except Exception as e:
-            return {"exito": False, "error": f"Error de conexión: {str(e)}"}
+            return {
+                "exito": False,
+                "error": str(e)
+            }
